@@ -1054,12 +1054,15 @@ func (m *Manager) processIncomingMessage(in models.IncomingMessage) error {
 	// frontend filters tagged messages out of the auto-built quoted thread
 	// when an agent replies to the customer, so internal back-and-forth with
 	// a forwarded recipient never leaks into a customer-facing email.
+	// Messages from the conversation's own contact are never tagged: their
+	// References header can legitimately include a forward's Message-ID once an
+	// agent reply carrying the whole thread chain has gone out.
 	if in.Message.InReplyTo != "" || len(in.Message.References) > 0 {
 		sourceIDs := append([]string{in.Message.InReplyTo}, in.Message.References...)
 		var isFromFwd bool
 		if err := m.q.IsSourceIDFromForward.Get(&isFromFwd, pq.Array(sourceIDs)); err != nil {
 			m.lo.Warn("failed to check from-forward provenance, leaving message untagged", "error", err)
-		} else if isFromFwd {
+		} else if isFromFwd && !m.senderIsConversationContact(in.Message.ConversationID, in.Contact.Email.String) {
 			var meta map[string]any
 			if len(in.Message.Meta) > 0 {
 				_ = json.Unmarshal(in.Message.Meta, &meta)
@@ -1677,4 +1680,18 @@ func jpegFilename(name string) string {
 		return name + ".jpg"
 	}
 	return strings.TrimSuffix(name, ext) + ".jpg"
+}
+
+// senderIsConversationContact reports whether email is the contact of the given
+// conversation. Used to avoid tagging the customer's own replies as replies to
+// an internal forward.
+func (m *Manager) senderIsConversationContact(conversationID int, email string) bool {
+	if conversationID == 0 || email == "" {
+		return false
+	}
+	conv, err := m.GetConversation(conversationID, "", "")
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(conv.Contact.Email.String, email)
 }
