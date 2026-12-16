@@ -351,6 +351,7 @@ func handleGetConversation(r *fastglue.Request) error {
 	}
 
 	prev, _ := app.conversation.GetContactPreviousConversations(conv.ContactID, 10)
+	prev = filterPreviousConvByAccess(app, user, prev)
 	conv.PreviousConversations = filterCurrentPreviousConv(prev, conv.UUID)
 	return r.SendEnvelope(conv)
 }
@@ -768,6 +769,22 @@ func handleRemoveTeamAssignee(r *fastglue.Request) error {
 }
 
 // filterCurrentPreviousConv removes the current conversation from the list of previous conversations.
+// filterPreviousConvByAccess drops previous conversations the agent has no read access to,
+// so a contact's other tickets don't leak subjects and message previews across permission scopes.
+func filterPreviousConvByAccess(app *App, user umodels.User, convs []cmodels.PreviousConversation) []cmodels.PreviousConversation {
+	out := make([]cmodels.PreviousConversation, 0, len(convs))
+	for _, c := range convs {
+		allowed, err := app.authz.EnforceConversationAccess(user, cmodels.Conversation{
+			AssignedUserID: c.AssignedUserID,
+			AssignedTeamID: c.AssignedTeamID,
+		})
+		if err == nil && allowed {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func filterCurrentPreviousConv(convs []cmodels.PreviousConversation, uuid string) []cmodels.PreviousConversation {
 	for i, c := range convs {
 		if c.UUID == uuid {
@@ -844,6 +861,11 @@ func handleCreateConversation(r *fastglue.Request) error {
 		if err != nil {
 			app.lo.Error("error fetching media", "error", err)
 			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, app.i18n.Ts("globals.messages.errorFetching", "name", "{globals.terms.media}"), nil, envelope.GeneralError)
+		}
+		if m.ModelID.Int > 0 {
+			// Already attached to another message or model, never re-attach files from other conversations.
+			app.lo.Warn("attachment already associated with another model, skipping", "media_id", m.ID, "model", m.Model.String, "model_id", m.ModelID.Int)
+			continue
 		}
 		media = append(media, m)
 	}

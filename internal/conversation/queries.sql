@@ -253,7 +253,9 @@ SELECT
     u.last_name AS "contact.last_name",
     u.avatar_url AS "contact.avatar_url",
     c.last_message,
-    c.last_message_at
+    c.last_message_at,
+    c.assigned_user_id,
+    c.assigned_team_id
 FROM users u
 JOIN conversations c ON c.contact_id = u.id
 WHERE c.contact_id = $1

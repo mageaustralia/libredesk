@@ -240,14 +240,15 @@ func (a *Auth) SaveSession(user amodels.User, r *fastglue.Request) error {
 	return nil
 }
 
-// SetSessionValues sets passed values in the session.
-func (a *Auth) SetSessionValues(r *fastglue.Request, values map[string]interface{}) error {
+// CreateSessionWithValues starts a new session holding the passed values. It never reuses a
+// session id sent by the client, so a pre-planted cookie can't be carried into the login flow.
+func (a *Auth) CreateSessionWithValues(r *fastglue.Request, values map[string]interface{}) error {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
-	sess, err := a.sess.Acquire(r.RequestCtx, r, r)
+	sess, err := a.sess.NewSession(r, r)
 	if err != nil {
-		a.logger.Error("error acquiring session", "error", err)
+		a.logger.Error("error creating session", "error", err)
 		return err
 	}
 

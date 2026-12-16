@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -219,18 +221,18 @@ func serveMediaFile(r *fastglue.Request, app *App, uuid string, media *mmodels.M
 	consts := app.consts.Load().(*constants)
 	switch consts.UploadProvider {
 	case "fs":
-		disposition := "attachment"
+		// Normalise the stored type, older rows hold it exactly as the client sent it.
+		contentType := normalizeContentType(media.ContentType)
+		disposition := mediaDisposition(contentType)
 
-		// Keep certain content types inline.
-		if strings.HasPrefix(media.ContentType, "image/") ||
-			strings.HasPrefix(media.ContentType, "video/") ||
-			strings.HasPrefix(media.ContentType, "audio/") ||
-			media.ContentType == "application/pdf" {
-			disposition = "inline"
+		r.RequestCtx.Response.Header.Set("Content-Type", contentType)
+		r.RequestCtx.Response.Header.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": media.Filename}))
+		r.RequestCtx.Response.Header.Set("X-Content-Type-Options", "nosniff")
+		// Anything served as a download (SVG and other XML types, HTML, ...) is sandboxed so it
+		// can never run script on the app origin. Inline types (images, video, audio, PDF) run none.
+		if disposition == "attachment" {
+			r.RequestCtx.Response.Header.Set("Content-Security-Policy", "sandbox")
 		}
-
-		r.RequestCtx.Response.Header.Set("Content-Type", media.ContentType)
-		r.RequestCtx.Response.Header.Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disposition, media.Filename))
 
 		uploadPath := ko.String("upload.fs.upload_path")
 		fileName := uuid
@@ -242,6 +244,29 @@ func serveMediaFile(r *fastglue.Request, app *App, uuid string, media *mmodels.M
 		r.RequestCtx.Redirect(app.media.GetURL(uuid, media.ContentType, media.Filename), http.StatusFound)
 	}
 	return nil
+}
+
+// normalizeContentType returns the lowercased type/subtype of a Content-Type value, or
+// application/octet-stream if it does not parse.
+func normalizeContentType(contentType string) string {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if (err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter)) || !strings.Contains(mediaType, "/") {
+		return "application/octet-stream"
+	}
+	return mediaType
+}
+
+// mediaDisposition returns inline for images, video, audio and PDF. XML based types such as
+// SVG can run scripts and are always attachments.
+func mediaDisposition(contentType string) string {
+	if strings.HasSuffix(contentType, "+xml") {
+		return "attachment"
+	}
+	if strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "video/") ||
+		strings.HasPrefix(contentType, "audio/") || contentType == "application/pdf" {
+		return "inline"
+	}
+	return "attachment"
 }
 
 // ensureThumb returns the stored file name to serve for a thumbnail request. Thumbnails are

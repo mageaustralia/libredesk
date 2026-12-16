@@ -40,7 +40,7 @@ func handleOIDCLogin(r *fastglue.Request) error {
 		oidcNextSessKey: string(r.RequestCtx.QueryArgs().Peek("next")),
 	}
 
-	if err = app.auth.SetSessionValues(r, sessionValues); err != nil {
+	if err = app.auth.CreateSessionWithValues(r, sessionValues); err != nil {
 		app.lo.Error("error saving state in session", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, app.i18n.Ts("globals.messages.errorSaving", "name", "{globals.terms.session}"), nil, envelope.GeneralError)
 	}

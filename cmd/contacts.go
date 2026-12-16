@@ -201,16 +201,21 @@ func handleGetContactNotes(r *fastglue.Request) error {
 func handleGetContactConversations(r *fastglue.Request) error {
 	var (
 		app          = r.Context.(*App)
+		auser        = r.RequestCtx.UserValue("user").(amodels.User)
 		contactID, _ = strconv.Atoi(r.RequestCtx.UserValue("id").(string))
 	)
 	if contactID <= 0 {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.Ts("globals.messages.invalid", "name", "`id`"), nil, envelope.InputError)
 	}
+	user, err := app.user.GetAgent(auser.ID, "")
+	if err != nil {
+		return sendErrorEnvelope(r, err)
+	}
 	conversations, err := app.conversation.GetContactPreviousConversations(contactID, 100)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
 	}
-	return r.SendEnvelope(conversations)
+	return r.SendEnvelope(filterPreviousConvByAccess(app, user, conversations))
 }
 
 // handleCreateContactNote creates a note for a contact.

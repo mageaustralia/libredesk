@@ -245,6 +245,9 @@ type PreviousConversation struct {
 	Contact         PreviousConversationContact `db:"contact" json:"contact"`
 	LastMessage     null.String                 `db:"last_message" json:"last_message"`
 	LastMessageAt   null.Time                   `db:"last_message_at" json:"last_message_at"`
+	// Used to check the viewing agent's read access, never sent to the client.
+	AssignedUserID null.Int `db:"assigned_user_id" json:"-"`
+	AssignedTeamID null.Int `db:"assigned_team_id" json:"-"`
 }
 
 type PreviousConversationContact struct {
