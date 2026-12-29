@@ -823,7 +823,7 @@ UPDATE conversations SET
 WHERE id = $1;
 
 -- name: get-conversations-by-uuids
-SELECT id, uuid, reference_number, subject, contact_id
+SELECT id, uuid, reference_number, subject, contact_id, merged_into_id
 FROM conversations
 WHERE uuid = ANY($1::uuid[]);
 

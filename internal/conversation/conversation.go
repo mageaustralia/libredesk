@@ -1670,12 +1670,29 @@ type MergeConversationRow struct {
 	ReferenceNumber string `db:"reference_number"`
 	Subject         string `db:"subject"`
 	ContactID       int    `db:"contact_id"`
+	MergedIntoID    null.Int `db:"merged_into_id"`
 }
 
 // MergeConversations merges secondary conversations into a primary conversation.
 // It moves all messages and tags from secondaries into the primary, marks secondaries as merged+closed,
 // and adds activity notes on all affected conversations.
-func (m *Manager) MergeConversations(primaryUUID string, secondaryUUIDs []string, actor umodels.User) error {
+//
+// With requireSameContact set, every secondary must belong to the same contact as the primary.
+func (m *Manager) MergeConversations(primaryUUID string, secondaryUUIDs []string, actor umodels.User, requireSameContact bool) error {
+	// Drop duplicates and the primary itself so a conversation is never merged twice or into itself.
+	seen := map[string]bool{primaryUUID: true}
+	uniq := make([]string, 0, len(secondaryUUIDs))
+	for _, u := range secondaryUUIDs {
+		if !seen[u] {
+			seen[u] = true
+			uniq = append(uniq, u)
+		}
+	}
+	secondaryUUIDs = uniq
+	if len(secondaryUUIDs) == 0 {
+		return envelope.NewError(envelope.InputError, "Nothing to merge: no secondary conversation other than the primary", nil)
+	}
+
 	// Fetch all conversations (primary + secondaries).
 	allUUIDs := append([]string{primaryUUID}, secondaryUUIDs...)
 	var rows []MergeConversationRow
@@ -1693,6 +1710,21 @@ func (m *Manager) MergeConversations(primaryUUID string, secondaryUUIDs []string
 	primary, ok := convMap[primaryUUID]
 	if !ok {
 		return envelope.NewError(envelope.InputError, "Primary conversation not found", nil)
+	}
+	if primary.MergedIntoID.Valid {
+		return envelope.NewError(envelope.ConflictError, "Primary conversation is already merged into another conversation", nil)
+	}
+	for _, secUUID := range secondaryUUIDs {
+		sec, ok := convMap[secUUID]
+		if !ok {
+			return envelope.NewError(envelope.InputError, fmt.Sprintf("Secondary conversation %s not found", secUUID), nil)
+		}
+		if sec.MergedIntoID.Valid {
+			return envelope.NewError(envelope.ConflictError, fmt.Sprintf("Conversation #%s is already merged into another conversation", sec.ReferenceNumber), nil)
+		}
+		if requireSameContact && sec.ContactID != primary.ContactID {
+			return envelope.NewError(envelope.InputError, fmt.Sprintf("Conversation #%s belongs to a different contact; set allow_different_contact to merge it anyway", sec.ReferenceNumber), nil)
+		}
 	}
 
 	// Check if any conversation (primary or secondaries) is currently open, BEFORE the transaction

@@ -1177,7 +1177,15 @@ func handleGetTrashedConversations(r *fastglue.Request) error {
 type mergeConversationsReq struct {
 	PrimaryUUID    string   `json:"primary_uuid"`
 	SecondaryUUIDs []string `json:"secondary_uuids"`
+	// AllowDifferentContact lets an API-key client merge conversations of different contacts.
+	// Interactive agents may always do so; API clients must opt in.
+	AllowDifferentContact bool `json:"allow_different_contact"`
+	// ExpectedUpdatedAt optionally maps a conversation UUID (primary or secondary) to the
+	// updated_at it was read with (RFC3339Nano). A mismatch aborts the merge with a 409.
+	ExpectedUpdatedAt map[string]string `json:"expected_updated_at"`
 }
+
+const maxMergeSecondaries = 20
 
 // handleMergeConversations merges multiple conversations into a primary conversation.
 func handleMergeConversations(r *fastglue.Request) error {
@@ -1200,7 +1208,36 @@ func handleMergeConversations(r *fastglue.Request) error {
 		return sendErrorEnvelope(r, err)
 	}
 
-	if err := app.conversation.MergeConversations(req.PrimaryUUID, req.SecondaryUUIDs, user); err != nil {
+	if len(req.SecondaryUUIDs) > maxMergeSecondaries {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, fmt.Sprintf("At most %d secondary conversations can be merged at once", maxMergeSecondaries), nil, envelope.InputError)
+	}
+
+	// The caller must be able to read every conversation involved; the primary also honours
+	// the X-Expected-Updated-At header. Merging moves messages and cannot be undone.
+	if _, err := enforceConversationWrite(app, r, req.PrimaryUUID, user); err != nil {
+		return sendErrorEnvelope(r, err)
+	}
+	for _, u := range req.SecondaryUUIDs {
+		if _, err := enforceConversationAccess(app, u, user); err != nil {
+			return sendErrorEnvelope(r, err)
+		}
+	}
+	for u, exp := range req.ExpectedUpdatedAt {
+		conv, err := enforceConversationAccess(app, u, user)
+		if err != nil {
+			return sendErrorEnvelope(r, err)
+		}
+		t, perr := time.Parse(time.RFC3339Nano, exp)
+		if perr != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid expected_updated_at value for "+u, nil, envelope.InputError)
+		}
+		if !t.Equal(conv.UpdatedAt) {
+			return sendErrorEnvelope(r, envelope.NewError(envelope.ConflictError, "Conversation "+u+" changed since it was read; re-read it and retry", nil))
+		}
+	}
+
+	requireSameContact := usedAPIKey(r) && !req.AllowDifferentContact
+	if err := app.conversation.MergeConversations(req.PrimaryUUID, req.SecondaryUUIDs, user, requireSameContact); err != nil {
 		return sendErrorEnvelope(r, err)
 	}
 
